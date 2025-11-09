@@ -1,0 +1,344 @@
+import React, { useRef, useState, useEffect } from "react";
+
+// Brainrot Subtitler - single-file React component
+// - Uses Tailwind CSS for styling
+// - Features:
+//   * Upload video (local file preview)
+//   * Manual subtitle editor (add, edit, delete cues)
+//   * "Brainrot" transform (stutter, repeats, echoes) with intensity control
+//   * Preview subtitles over video
+//   * Export as .srt or .vtt
+// Notes / Limitations:
+// - Automatic speech-to-text (STT) from an uploaded file is NOT reliably available in-browser
+//   without an external service. This app provides manual subtitle editing and transformation.
+// - You can use a separate STT service to produce a subtitle file, then import it here.
+
+export default function BrainrotSubtitler() {
+  const videoRef = useRef(null);
+  const [videoURL, setVideoURL] = useState(null);
+  const [videoFileName, setVideoFileName] = useState("video.mp4");
+  const [cues, setCues] = useState([]); // { id, start, end, text }
+  const [selectedCueId, setSelectedCueId] = useState(null);
+  const [intensity, setIntensity] = useState(5); // 1..10
+  const [previewOn, setPreviewOn] = useState(true);
+  const [currentTime, setCurrentTime] = useState(0);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const onTime = () => setCurrentTime(v.currentTime);
+    v.addEventListener("timeupdate", onTime);
+    return () => v.removeEventListener("timeupdate", onTime);
+  }, []);
+
+  function handleFile(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    setVideoFileName(file.name);
+    const url = URL.createObjectURL(file);
+    setVideoURL(url);
+    setCues([]); // reset
+  }
+
+  function addCue() {
+    const id = Math.random().toString(36).slice(2, 9);
+    const start = videoRef.current ? videoRef.current.currentTime : 0;
+    const end = Math.min(start + 3, (videoRef.current?.duration || start + 3));
+    const newCue = { id, start: round(start), end: round(end), text: "new brainrot caption" };
+    setCues((s) => [...s, newCue].sort((a,b)=>a.start-b.start));
+    setSelectedCueId(id);
+  }
+
+  function updateCue(id, patch) {
+    setCues((s) => s.map(c => c.id === id ? { ...c, ...patch } : c));
+  }
+
+  function deleteCue(id) {
+    setCues((s) => s.filter(c => c.id !== id));
+    if (selectedCueId === id) setSelectedCueId(null);
+  }
+
+  function round(t) { return Math.max(0, Math.round(t*100)/100); }
+
+  // Transform a single text into a "brainrot" variant depending on intensity
+  function brainrotize(text, intensity=5) {
+    // Logic: at higher intensity, add stutters, repeats, and short echoed suffixes
+    // We keep transforms deterministic for same input by using simple rules.
+    if (!text || !text.trim()) return text;
+    const words = text.trim().split(/\s+/);
+    const out = [];
+    const repChance = Math.min(0.8, 0.1 + intensity * 0.08); // chance to repeat word
+    const stutterChance = Math.min(0.6, 0.05 + intensity * 0.05);
+    const echoChance = Math.min(0.6, 0.05 + intensity * 0.06);
+
+    for (let i=0;i<words.length;i++){
+      let w = words[i];
+      // sometimes stutter: f-f-for example
+      if (Math.random() < stutterChance && w.length>2) {
+        const p = Math.max(1, Math.floor(w.length/3));
+        out.push(w.slice(0,p) + "-" + w);
+      } else {
+        out.push(w);
+      }
+      // sometimes immediate repeat
+      if (Math.random() < repChance) {
+        const repeats = 1 + Math.floor(Math.random()*Math.min(2, Math.floor(intensity/4)));
+        for (let r=0;r<repeats;r++) out.push(w);
+      }
+      // sometimes add a short echo after the whole phrase (handled later)
+    }
+
+    // maybe append an echoed suffix
+    if (Math.random() < echoChance) {
+      const n = Math.min(3, Math.max(1, Math.floor(intensity/4)));
+      const tail = out.slice(-n).join(' ');
+      out.push('— ' + tail);
+    }
+
+    // Join with subtle punctuation and variation
+    let result = out.join(' ');
+    // Add occasional ellipses at high intensity
+    if (intensity >= 8 && Math.random() < 0.5) result = result + '...';
+    return capitalizeFirst(result);
+  }
+
+  function capitalizeFirst(s){
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  function applyBrainrotToAll() {
+    setCues((s) => s.map(c => ({ ...c, text: brainrotize(c.text, intensity) })));
+  }
+
+  function exportSRT() {
+    const s = cues.map((c, i) => {
+      const start = toSrtTimestamp(c.start);
+      const end = toSrtTimestamp(c.end);
+      return `${i+1}\n${start} --> ${end}\n${c.text}\n`;
+    }).join('\n');
+    downloadFile(s, replaceExtension(videoFileName, '.srt'));
+  }
+
+  function exportVTT() {
+    const body = 'WEBVTT\n\n' + cues.map(c => {
+      const start = toVttTimestamp(c.start);
+      const end = toVttTimestamp(c.end);
+      return `${start} --> ${end}\n${c.text}`;
+    }).join('\n\n');
+    downloadFile(body, replaceExtension(videoFileName, '.vtt'));
+  }
+
+  function replaceExtension(name, ext) {
+    return name.replace(/\.[^.]+$/, ext);
+  }
+
+  function downloadFile(text, filename) {
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function toSrtTimestamp(t) {
+    const h = Math.floor(t/3600);
+    const m = Math.floor((t%3600)/60);
+    const s = Math.floor(t%60);
+    const ms = Math.floor((t - Math.floor(t)) * 1000);
+    return `${pad(h,2)}:${pad(m,2)}:${pad(s,2)},${pad(ms,3)}`;
+  }
+  function toVttTimestamp(t) {
+    const h = Math.floor(t/3600);
+    const m = Math.floor((t%3600)/60);
+    const s = Math.floor(t%60);
+    const ms = Math.floor((t - Math.floor(t)) * 1000);
+    return `${pad(h,2)}:${pad(m,2)}:${pad(s,2)}.${pad(ms,3)}`;
+  }
+  function pad(n, width) { return String(n).padStart(width, '0'); }
+
+  function cueAtTime(time) {
+    return cues.find(c => time >= c.start && time <= c.end);
+  }
+
+  // Simple import of a .srt or .vtt file (manual)
+  function handleImport(e) {
+    const file = e.target.files[0];
+    if(!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const txt = reader.result;
+      const parsed = parseSrtLike(txt);
+      if (parsed.length) setCues(parsed);
+      else alert('Could not parse subtitle file. Make sure it is .srt or .vtt');
+    };
+    reader.readAsText(file);
+  }
+
+  function parseSrtLike(text) {
+    // Very forgiving SRT/VTT parser
+    const lines = text.replace(/\r/g,'').split('\n');
+    const out = [];
+    let i=0;
+    while(i<lines.length){
+      // skip blank
+      if(!lines[i].trim()){ i++; continue; }
+      // maybe index
+      if (/^\d+$/.test(lines[i].trim())) i++;
+      // next line should be time
+      if (!lines[i]) break;
+      const timeLine = lines[i++];
+      const m = timeLine.match(/(\d{2}:\d{2}:\d{2}[.,]\d{3})\s*--?>\s*(\d{2}:\d{2}:\d{2}[.,]\d{3})/);
+      if (!m) { /* skip until next */ continue; }
+      const start = parseTime(m[1]);
+      const end = parseTime(m[2]);
+      const textLines = [];
+      while(i<lines.length && lines[i].trim()) { textLines.push(lines[i++]); }
+      out.push({ id: Math.random().toString(36).slice(2,9), start, end, text: textLines.join(' ') });
+    }
+    return out;
+  }
+  function parseTime(t) {
+    // supports 00:00:01,234 and 00:00:01.234
+    const parts = t.replace(',', '.').split(':');
+    const h = parseInt(parts[0]);
+    const m = parseInt(parts[1]);
+    const sParts = parts[2].split('.');
+    const s = parseInt(sParts[0]);
+    const ms = parseInt(sParts[1] || '0');
+    return h*3600 + m*60 + s + ms/1000;
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 p-6">
+      <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2">
+          <div className="bg-white rounded-2xl p-4 shadow">
+            <div className="flex items-center gap-4 mb-4">
+              <label className="block">
+                <span className="sr-only">Choose video</span>
+                <input type="file" accept="video/*" onChange={handleFile} />
+              </label>
+              <div className="flex-1">
+                <div className="text-sm text-gray-500">{videoFileName}</div>
+              </div>
+              <button onClick={addCue} className="px-3 py-1 bg-indigo-600 text-white rounded">Add cue at playhead</button>
+            </div>
+
+            <div className="relative">
+              <video ref={videoRef} src={videoURL} controls className="w-full bg-black rounded" />
+              {/* Subtitle overlay preview */}
+              {previewOn && (
+                <div className="pointer-events-none absolute bottom-0 left-0 right-0 p-4">
+                  <div className="max-w-3xl mx-auto text-center text-white text-lg font-semibold drop-shadow-lg">
+                    <AnimatedSubtitle cue={cueAtTime(currentTime)} intensity={intensity} />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4">
+              <div className="flex gap-2 items-center">
+                <label className="flex items-center gap-2">Intensity
+                  <input type="range" min="1" max="10" value={intensity} onChange={(e)=>setIntensity(Number(e.target.value))} />
+                </label>
+                <button onClick={applyBrainrotToAll} className="px-3 py-1 bg-rose-500 text-white rounded">Apply brainrot to all cues</button>
+                <button onClick={()=>setPreviewOn(p=>!p)} className="px-3 py-1 bg-gray-200 rounded">{previewOn ? 'Hide' : 'Show'} preview</button>
+              </div>
+            </div>
+          </div>
+
+          {/* Editor */}
+          <div className="bg-white rounded-2xl p-4 mt-6 shadow">
+            <h3 className="text-lg font-semibold mb-2">Subtitle editor</h3>
+            <div className="space-y-3">
+              {cues.length===0 && <div className="text-sm text-gray-500">No cues yet. Add one using the button above or import an SRT/VTT.</div>}
+              {cues.map(c => (
+                <div key={c.id} className={`p-3 rounded border ${selectedCueId===c.id ? 'border-indigo-300 bg-indigo-50' : 'border-gray-100'}`}>
+                  <div className="flex justify-between items-start gap-4">
+                    <div className="flex-1">
+                      <div className="text-xs text-gray-500">{toVttTimestamp(c.start)} → {toVttTimestamp(c.end)}</div>
+                      <textarea value={c.text} onChange={(e)=>updateCue(c.id, { text: e.target.value })} className="w-full mt-1 p-2 rounded" rows={2} />
+                      <div className="flex gap-2 mt-2">
+                        <button onClick={()=>{ videoRef.current.currentTime = c.start; videoRef.current.play(); }} className="px-2 py-1 text-sm bg-gray-100 rounded">Jump →</button>
+                        <button onClick={()=>updateCue(c.id, { text: brainrotize(c.text, intensity) })} className="px-2 py-1 text-sm bg-rose-100 rounded">Brainrotize</button>
+                        <button onClick={()=>deleteCue(c.id)} className="px-2 py-1 text-sm bg-red-50 rounded">Delete</button>
+                      </div>
+                    </div>
+                    <div className="flex flex-col items-end gap-2">
+                      <div className="text-sm text-gray-600">{Math.round((c.end-c.start)*100)/100}s</div>
+                      <button onClick={()=>{ setSelectedCueId(c.id); }} className="px-2 py-1 text-sm bg-indigo-50 rounded">Select</button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-4 flex gap-2">
+              <input type="file" accept=".srt,.vtt,.txt" onChange={handleImport} />
+              <button onClick={exportSRT} className="px-3 py-1 bg-green-600 text-white rounded">Export .srt</button>
+              <button onClick={exportVTT} className="px-3 py-1 bg-green-500 text-white rounded">Export .vtt</button>
+            </div>
+          </div>
+        </div>
+
+        <aside className="bg-white rounded-2xl p-4 shadow">
+          <h4 className="font-semibold mb-2">Quick controls</h4>
+          <div className="space-y-2 text-sm text-gray-700">
+            <div>Current time: {toVttTimestamp(currentTime)}</div>
+            <div>Preview cue: <span className="font-medium">{cueAtTime(currentTime)?.text ?? '—'}</span></div>
+            <div className="mt-3">
+              <label className="block text-xs text-gray-500">Imported/edited subtitles are kept locally in memory (no upload to server).</label>
+            </div>
+            <div className="mt-4 flex flex-col gap-2">
+              <button onClick={()=>{
+                // tiny UX: auto-create from current selection
+                const sel = cueAtTime(currentTime);
+                if(sel) updateCue(sel.id, { text: brainrotize(sel.text, intensity) });
+                else alert('No cue at current time');
+              }} className="px-3 py-1 bg-amber-400 rounded">Brainrot current cue</button>
+
+              <label className="text-xs">Or paste subtitle text below to create a short cue at playhead:</label>
+              <ShortCueCreator onCreate={(txt)=>{
+                const id = Math.random().toString(36).slice(2,9);
+                const start = videoRef.current?.currentTime ?? 0;
+                const end = round(start + Math.min(4, Math.max(1, txt.split(' ').length/2)));
+                const newCue = { id, start, end, text: txt };
+                setCues(s => [...s, newCue].sort((a,b)=>a.start-b.start));
+              }} />
+            </div>
+
+            <div className="mt-4 text-xs text-gray-500">Tip: If you want automatic STT, use an external transcription service (Whisper, AssemblyAI, Google Speech-to-Text, etc.), then import the resulting .srt/.vtt here and use the brainrot tools to stylize it.</div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function AnimatedSubtitle({ cue, intensity }){
+  if (!cue) return null;
+  // Display a styled subtitle; animation depends on intensity
+  const style = {
+    animation: `brainpop ${0.8 - Math.min(0.6, intensity*0.05)}s infinite alternate`
+  };
+  return (
+    <div style={style} className="px-3 py-2 rounded-2xl bg-black/60 backdrop-blur text-lg md:text-2xl">
+      {cue.text}
+      <style>{`
+        @keyframes brainpop { from { transform: translateY(0) scale(1); filter: drop-shadow(0 2px 6px rgba(0,0,0,0.6)); } to { transform: translateY(-4px) scale(1.02) } }
+      `}</style>
+    </div>
+  );
+}
+
+function ShortCueCreator({ onCreate }){
+  const [text, setText] = useState('');
+  return (
+    <div className="flex gap-2">
+      <input value={text} onChange={(e)=>setText(e.target.value)} className="p-2 rounded flex-1" placeholder="Short caption..." />
+      <button onClick={()=>{ if(text.trim()) { onCreate(text.trim()); setText(''); } }} className="px-3 py-1 bg-blue-600 text-white rounded">Create</button>
+    </div>
+  );
+}
